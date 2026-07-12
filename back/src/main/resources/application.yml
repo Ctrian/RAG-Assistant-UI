@@ -1,0 +1,57 @@
+server:
+  port: 8090
+
+app:
+  key: ${GROQ_API_KEY:}
+  aimodel: qwen/qwen3-32b
+
+spring:
+  docker:
+    compose:
+      # Los servicios se inician explícitamente con `docker compose up -d`.
+      # Así la aplicación puede arrancar desde IntelliJ o Gradle sin depender
+      # del directorio de trabajo configurado en el IDE.
+      enabled: false
+
+  datasource:
+    url: jdbc:postgresql://localhost:55432/chat_memory
+    username: chat
+    password: chat
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+
+  flyway:
+    enabled: true
+
+  ai:
+    model:
+      chat: openai
+      embedding: transformers
+
+    openai:
+      api-key: ${app.key}
+      base-url: https://api.groq.com/openai/v1
+      chat:
+        model: ${app.aimodel}
+
+    embedding:
+      transformer:
+        onnx:
+          model-uri: classpath:models/model.onnx
+        tokenizer:
+          uri: classpath:models/tokenizer.json
+
+    vectorstore:
+      qdrant:
+        host: localhost
+        port: 6334
+        collection-name: spring-ai
+        initialize-schema: true
+        use-tls: false
+
+logging:
+  level:
+    org.springframework.ai.chat.client.advisor.SimpleLoggerAdvisor: DEBUG
