@@ -23,13 +23,25 @@ import org.slf4j.LoggerFactory;
 import reactor.core.publisher.Flux;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
 
 @Service
 public class ChatMemoryService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ChatMemoryService.class);
+    private static final String GENERAL_INSTRUCTIVE =
+            "2023-10-24-INSTRUCTIVO GENERAL DE TITULACIÓN DE GRADO-signed.pdf";
+    private static final String COMPLEXIVE_GUIDE = "Guia_Metodologia_Examen_Complexivo.pdf";
+    private static final String INTEGRATOR_GUIDE =
+            "Guia_Metodologia_Proyecto_Integrador - Aprobada.pdf";
+    private static final Pattern ARTICLE_REFERENCE = Pattern.compile(
+            "(?iu)art(?:ículo|iculo|\\.)?\\s*(\\d+)"
+    );
 
     private final ChatRepository chatRepository;
     private final ChatMessageRepository messageRepository;
@@ -176,13 +188,28 @@ public class ChatMemoryService {
     private String buildSystemMessage(String userMessage) {
         var documents = searchDocuments(userMessage);
         return """
-                Eres un asistente conversacional. Responde con claridad.
-                La memoria de largo plazo de este chat se proporciona por separado.
+                Eres un asistente académico especializado en normativa de titulación de la
+                Universidad Central del Ecuador. Responde con claridad y precisión.
+                La memoria de largo plazo de este chat se proporciona por separado y solo
+                sirve para mantener el hilo de la conversación, no como fuente normativa.
 
-                Contexto documental opcional:
+                Reglas obligatorias para usar el contexto documental:
+                - Basa cada afirmación normativa únicamente en el contenido recuperado.
+                - Cada fragmento comienza con su nombre de archivo entre corchetes. Cita ese
+                  nombre al atribuir una regla y menciona el artículo solo si aparece en el texto.
+                - El Instructivo General de Titulación de Grado es una norma institucional.
+                - Guia_Metodologia_Examen_Complexivo.pdf corresponde únicamente a la Carrera
+                  de Computación y al período indicado en esa guía.
+                - Guia_Metodologia_Proyecto_Integrador - Aprobada.pdf corresponde a la
+                  Facultad de Ingeniería y Ciencias Aplicadas.
+                - No conviertas fechas, ponderaciones, temarios, ejemplos ni procedimientos de
+                  una guía particular en reglas generales de toda la Universidad.
+                - No completes datos ausentes con conocimiento general ni con suposiciones.
+                  Si los fragmentos no bastan, indícalo de forma explícita.
+                - No inventes ejemplos, fechas, calificaciones, autoridades o procedimientos.
+
+                Contexto documental recuperado:
                 %s
-
-                No inventes datos que no esten en la conversacion o en el contexto documental.
                 """.formatted(
                 documents.isBlank() ? "Sin contexto documental disponible." : documents
         );
@@ -190,24 +217,106 @@ public class ChatMemoryService {
 
     private String searchDocuments(String query) {
         try {
-            var request = SearchRequest.builder()
-                    .query(query)
-                    .topK(3)
-                    .build();
-
-            var documents = documentVectorStore.similaritySearch(request);
+            var normalizedQuery = query.toLowerCase(Locale.ROOT);
+            var documents = selectDocuments(query, normalizedQuery);
             if (documents == null) {
                 return "";
             }
 
             return documents.stream()
-                    .map(Document::getText)
+                    .map(document -> "[FUENTE: %s]%n%s".formatted(
+                            sourceName(document.getMetadata()),
+                            document.getText()
+                    ))
                     .reduce("", (a, b) -> a + System.lineSeparator() + b)
                     .trim();
         } catch (Exception error) {
             LOGGER.warn("No se pudo recuperar contexto documental; la conversación continuará sin RAG", error);
             return "";
         }
+    }
+
+    private List<Document> selectDocuments(String query, String normalizedQuery) {
+        var comparesModalities = normalizedQuery.contains("diferenc")
+                && normalizedQuery.contains("proyecto integrador")
+                && normalizedQuery.contains("examen complexivo");
+        if (comparesModalities) {
+            var documents = new ArrayList<Document>();
+            documents.addAll(searchBySource(query, COMPLEXIVE_GUIDE, 4));
+            documents.addAll(searchBySource(query, INTEGRATOR_GUIDE, 4));
+            return documents;
+        }
+
+        var comparesScopes = normalizedQuery.contains("alcance")
+                && (normalizedQuery.contains("institucional")
+                || normalizedQuery.contains("carrera")
+                || normalizedQuery.contains("facultad"));
+        if (comparesScopes) {
+            var documents = new ArrayList<Document>();
+            documents.addAll(searchBySource(query, GENERAL_INSTRUCTIVE, 2));
+            documents.addAll(searchBySource(query, COMPLEXIVE_GUIDE, 2));
+            documents.addAll(searchBySource(query, INTEGRATOR_GUIDE, 2));
+            return documents;
+        }
+
+        if (normalizedQuery.contains("instructivo general")
+                || normalizedQuery.matches(".*art(?:ículo|iculo|\\.)?\\s*\\d+.*")) {
+            return searchInstructive(query);
+        }
+        if (normalizedQuery.contains("proyecto integrador")) {
+            return searchBySource(query, INTEGRATOR_GUIDE, 8);
+        }
+        if (normalizedQuery.contains("computación")
+                || normalizedQuery.contains("computacion")
+                || normalizedQuery.contains("guía metodológica del examen")
+                || normalizedQuery.contains("guia metodologica del examen")) {
+            return searchBySource(query, COMPLEXIVE_GUIDE, 8);
+        }
+
+        return similaritySearch(SearchRequest.builder()
+                .query(query)
+                .topK(6)
+                .build());
+    }
+
+    private List<Document> searchInstructive(String query) {
+        var articleMatcher = ARTICLE_REFERENCE.matcher(query);
+        var articleNumbers = new ArrayList<String>();
+        while (articleMatcher.find()) {
+            articleNumbers.add(articleMatcher.group(1));
+        }
+        if (articleNumbers.isEmpty()) {
+            return searchBySource(query, GENERAL_INSTRUCTIVE, 8);
+        }
+
+        var sourceDocuments = searchBySource(query, GENERAL_INSTRUCTIVE, 40);
+        var exactArticles = sourceDocuments.stream()
+                .filter(document -> articleNumbers.stream().anyMatch(article ->
+                        Pattern.compile("(?iu)art\\.\\s*" + Pattern.quote(article) + "\\D")
+                                .matcher(document.getText())
+                                .find()))
+                .toList();
+        return exactArticles.isEmpty()
+                ? sourceDocuments.stream().limit(8).toList()
+                : exactArticles;
+    }
+
+    private List<Document> searchBySource(String query, String source, int topK) {
+        return similaritySearch(SearchRequest.builder()
+                .query(query)
+                .topK(topK)
+                .filterExpression("source == '%s'".formatted(source))
+                .build());
+    }
+
+    private List<Document> similaritySearch(SearchRequest request) {
+        var documents = documentVectorStore.similaritySearch(request);
+        return documents == null ? List.of() : documents;
+    }
+
+    private String sourceName(Map<String, Object> metadata) {
+        var source = metadata.get("source");
+        return source == null ? "fuente no identificada" : source.toString();
     }
 
     private String buildTitle(String message) {

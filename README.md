@@ -18,7 +18,7 @@ La memoria se puede entender con la analogía de un cuaderno de la universidad:
 - **Qdrant y el `VectorStore` son el cuaderno de memoria:** cada mensaje del usuario y del asistente se guarda como texto y como vector en la colección `chat-memory`. Por el momento se guardan todos los mensajes, no solamente los considerados importantes.
 - **El modelo ONNX es el índice del cuaderno:** convierte los mensajes y la consulta actual en vectores de 384 dimensiones. No decide qué hecho es importante; únicamente permite comparar textos por su significado.
 - **Qdrant hace la búsqueda:** compara los vectores mediante similitud coseno y encuentra los mensajes semánticamente más cercanos dentro del mismo `chatId`.
-- **`VectorStoreChatMemoryAdvisor` actúa como el recuerdo:** antes de consultar a Groq, recupera hasta 10 mensajes relacionados con el tema actual y los agrega al contexto. Después guarda en Qdrant el nuevo mensaje y la respuesta.
+- **`VectorStoreChatMemoryAdvisor` actúa como el recuerdo:** antes de consultar a Groq, recupera hasta 2 mensajes relacionados con el tema actual y los agrega al contexto. Después guarda en Qdrant el nuevo mensaje y la respuesta. Este límite mantiene la conversación dentro de la cuota de contexto del modelo configurado.
 - **Groq usa lo recordado:** recibe la consulta junto con los recuerdos recuperados y genera la respuesta final.
 
 ### Historial y memoria no son lo mismo
@@ -122,10 +122,10 @@ Abre `http://localhost:5173`. Vite redirige las solicitudes `/api` al backend du
 
 ## Procesamiento de documentos RAG
 
-El backend observa únicamente archivos PDF ubicados directamente en la raíz del proyecto:
+El backend observa únicamente archivos PDF ubicados directamente en la carpeta de ingesta:
 
 ```text
-C:\Users\andre\OneDrive\Escritorio\RAG asistant UI
+C:\Users\andre\OneDrive\Escritorio\RAG asistant UI\back\ingesta
 ```
 
 No se recorren subcarpetas. Cuando la lectura, fragmentación y almacenamiento vectorial terminan correctamente, el PDF se mueve a:
@@ -134,7 +134,7 @@ No se recorren subcarpetas. Cuando la lectura, fragmentación y almacenamiento v
 C:\Users\andre\OneDrive\Escritorio\RAG asistant UI\back\procesados
 ```
 
-Si el procesamiento falla, el archivo permanece en la carpeta de entrada para poder corregir el problema o reintentarlo. Los archivos guardados en `back/procesados/` son locales y no se versionan.
+Si el procesamiento falla, el archivo permanece en `back/ingesta/` para poder corregir el problema o reintentarlo. Los archivos guardados en `back/ingesta/` y `back/procesados/` son locales y no se versionan.
 
 ## Verificación
 
@@ -153,7 +153,7 @@ gradle test
 | --- | --- | --- |
 | `GROQ_API_KEY` | Credencial para el modelo de chat | Vacío; necesaria para conversar |
 | `GROQ_MODEL` | Modelo de chat disponible en Groq | `openai/gpt-oss-120b` |
-| `RAG_INPUT_DIR` | Carpeta observada para recibir PDF | Raíz de este proyecto |
+| `RAG_INPUT_DIR` | Carpeta observada para recibir PDF | `back/ingesta` dentro de este proyecto |
 | `RAG_PROCESSED_DIR` | Destino de los PDF procesados correctamente | `back/procesados` dentro de este proyecto |
 | `VITE_API_BASE_URL` | URL del backend si frontend y API están en orígenes distintos | Vacío; usa el proxy de Vite |
 

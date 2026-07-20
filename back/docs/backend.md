@@ -77,7 +77,7 @@ Al enviar un mensaje:
 
 1. Se valida que el chat exista y no este archivado.
 2. Se guarda el mensaje del usuario.
-3. Se busca contexto documental en la colección `spring-ai` de Qdrant.
+3. Se busca contexto documental en la colección `spring-ai` de Qdrant. Las consultas normativas se filtran por el metadato `source` y, cuando incluyen un número de artículo, se prioriza el fragmento que contiene literalmente ese encabezado.
 4. `VectorStoreChatMemoryAdvisor` busca en `chat-memory` los recuerdos semanticamente relacionados, filtrados por `chatId`.
 5. El advisor agrega esos recuerdos al mensaje de sistema y guarda el mensaje del usuario como vector.
 6. Se llama al modelo con Spring AI.
@@ -86,6 +86,8 @@ Al enviar un mensaje:
 
 La búsqueda documental sigue siendo opcional. Qdrant sí es necesario para la memoria conversacional: si no responde, el advisor no puede recuperar ni guardar recuerdos.
 
+El advisor recupera hasta dos recuerdos del mismo `chatId`. El límite evita exceder la ventana disponible del servicio generativo cuando el contexto RAG contiene fragmentos extensos.
+
 Colecciones Qdrant:
 
 - `spring-ai`: fragmentos de documentos para RAG.
@@ -93,12 +95,12 @@ Colecciones Qdrant:
 
 ## Procesamiento De Archivos RAG
 
-El consumidor de archivos revisa cada segundo la raíz del proyecto y acepta solamente archivos `*.pdf` ubicados directamente en ella. No busca dentro de subcarpetas.
+El consumidor de archivos revisa cada segundo la carpeta `back/ingesta` y acepta solamente archivos `*.pdf` ubicados directamente en ella. No busca dentro de subcarpetas.
 
 Ruta de entrada predeterminada:
 
 ```text
-C:\Users\andre\OneDrive\Escritorio\RAG asistant UI
+C:\Users\andre\OneDrive\Escritorio\RAG asistant UI\back\ingesta
 ```
 
 Cada PDF pasa por este flujo:

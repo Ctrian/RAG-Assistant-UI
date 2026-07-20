@@ -32,12 +32,12 @@ class FileReaderRouterTest {
     @Test
     void buildsAWindowsUriWithSpacesAndExplicitFileRules() {
         var uri = FileReaderRouter.buildSourceUri(
-                "C:\\Users\\andre\\RAG asistant UI",
+                "C:\\Users\\andre\\RAG asistant UI\\back\\ingesta",
                 "C:\\Users\\andre\\RAG asistant UI\\back\\procesados"
         );
 
         assertThat(uri).isEqualTo(
-                "file:C:/Users/andre/RAG asistant UI"
+                "file:C:/Users/andre/RAG asistant UI/back/ingesta"
                         + "?antInclude=*.pdf&recursive=false&delay=1000"
                         + "&move=C:/Users/andre/RAG asistant UI/back/procesados"
         );
