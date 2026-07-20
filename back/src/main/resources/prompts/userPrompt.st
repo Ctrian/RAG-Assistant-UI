@@ -1,1 +1,0 @@
-La pregunta es {question}

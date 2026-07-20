@@ -4,6 +4,9 @@ server:
 app:
   key: ${GROQ_API_KEY:}
   aimodel: ${GROQ_MODEL:openai/gpt-oss-120b}
+  files:
+    inbound: '${RAG_INPUT_DIR:C:\Users\andre\OneDrive\Escritorio\RAG asistant UI\back\ingesta}'
+    processed: '${RAG_PROCESSED_DIR:C:\Users\andre\OneDrive\Escritorio\RAG asistant UI\back\procesados}'
   chat-memory:
     collection-name: chat-memory
     top-k: 10

@@ -91,6 +91,30 @@ Colecciones Qdrant:
 - `spring-ai`: fragmentos de documentos para RAG.
 - `chat-memory`: mensajes de usuario y asistente usados como memoria semántica.
 
+## Procesamiento De Archivos RAG
+
+El consumidor de archivos revisa cada segundo la raíz del proyecto y acepta solamente archivos `*.pdf` ubicados directamente en ella. No busca dentro de subcarpetas.
+
+Ruta de entrada predeterminada:
+
+```text
+C:\Users\andre\OneDrive\Escritorio\RAG asistant UI
+```
+
+Cada PDF pasa por este flujo:
+
+```text
+Tika → fragmentos de 800 tokens → embeddings → colección spring-ai
+```
+
+Después de guardar los fragmentos correctamente en Qdrant, el archivo original se mueve a:
+
+```text
+C:\Users\andre\OneDrive\Escritorio\RAG asistant UI\back\procesados
+```
+
+Si cualquier etapa falla, Camel no mueve el archivo y este permanece en la entrada. Las rutas pueden cambiarse sin editar el código mediante `RAG_INPUT_DIR` y `RAG_PROCESSED_DIR`.
+
 ## Ejecutar
 
 ```bash
@@ -106,4 +130,4 @@ El backend corre en:
 http://localhost:8090
 ```
 
-Se requiere JDK 21, Gradle 8.14 o posterior y `GROQ_API_KEY` si se usa la configuración actual de Groq.
+Se requiere JDK 21 y `GROQ_API_KEY` si se usa la configuración actual de Groq. El wrapper incluido descarga la versión de Gradle necesaria.

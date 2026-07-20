@@ -120,6 +120,22 @@ pnpm dev
 
 Abre `http://localhost:5173`. Vite redirige las solicitudes `/api` al backend durante el desarrollo.
 
+## Procesamiento de documentos RAG
+
+El backend observa únicamente archivos PDF ubicados directamente en la raíz del proyecto:
+
+```text
+C:\Users\andre\OneDrive\Escritorio\RAG asistant UI
+```
+
+No se recorren subcarpetas. Cuando la lectura, fragmentación y almacenamiento vectorial terminan correctamente, el PDF se mueve a:
+
+```text
+C:\Users\andre\OneDrive\Escritorio\RAG asistant UI\back\procesados
+```
+
+Si el procesamiento falla, el archivo permanece en la carpeta de entrada para poder corregir el problema o reintentarlo. Los archivos guardados en `back/procesados/` son locales y no se versionan.
+
 ## Verificación
 
 ```bash
@@ -137,6 +153,8 @@ gradle test
 | --- | --- | --- |
 | `GROQ_API_KEY` | Credencial para el modelo de chat | Vacío; necesaria para conversar |
 | `GROQ_MODEL` | Modelo de chat disponible en Groq | `openai/gpt-oss-120b` |
+| `RAG_INPUT_DIR` | Carpeta observada para recibir PDF | Raíz de este proyecto |
+| `RAG_PROCESSED_DIR` | Destino de los PDF procesados correctamente | `back/procesados` dentro de este proyecto |
 | `VITE_API_BASE_URL` | URL del backend si frontend y API están en orígenes distintos | Vacío; usa el proxy de Vite |
 
 La configuración local usa credenciales deliberadamente simples para PostgreSQL. Cámbialas antes de cualquier despliegue público.
