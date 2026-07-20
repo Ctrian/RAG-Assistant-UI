@@ -2,9 +2,9 @@
 
 ## Objetivo
 
-El backend expone una API Spring para manejar múltiples chats sin login. Cada chat tiene un `chatId` numérico generado por PostgreSQL, mensajes persistidos y una memoria resumida propia.
+El backend expone una API Spring para manejar múltiples chats sin login. Cada chat tiene un `chatId` numérico generado por PostgreSQL, mensajes persistidos y memoria semántica propia.
 
-La memoria conversacional vive en PostgreSQL como resumen acumulado. Qdrant se mantiene como fuente opcional de contexto documental/RAG.
+PostgreSQL conserva el historial completo para la interfaz. La memoria conversacional de largo plazo vive en Qdrant y es gestionada automáticamente por `VectorStoreChatMemoryAdvisor`. El contexto documental/RAG usa otra colección de Qdrant.
 
 ## Servicios
 
@@ -27,11 +27,11 @@ Tabla `chats`:
 
 - `id`: identificador numerico del chat.
 - `title`: titulo visible en historial.
-- `memory_summary`: resumen acumulado de lo importante.
+- `memory_summary`: columna heredada; ya no participa en el flujo de memoria.
 - `created_at`: fecha de creacion.
 - `updated_at`: ultima actualizacion.
 - `archived`: archivado logico.
-- `exchanges_since_summary`: contador para refrescar memoria.
+- `exchanges_since_summary`: columna heredada; ya no participa en el flujo de memoria.
 
 Tabla `chat_messages`:
 
@@ -77,14 +77,19 @@ Al enviar un mensaje:
 
 1. Se valida que el chat exista y no este archivado.
 2. Se guarda el mensaje del usuario.
-3. Se carga `memory_summary` del chat.
-4. Se cargan solo los ultimos 6 mensajes del mismo `chatId`.
-5. Se busca contexto documental en Qdrant si esta disponible.
+3. Se busca contexto documental en la colección `spring-ai` de Qdrant.
+4. `VectorStoreChatMemoryAdvisor` busca en `chat-memory` los recuerdos semanticamente relacionados, filtrados por `chatId`.
+5. El advisor agrega esos recuerdos al mensaje de sistema y guarda el mensaje del usuario como vector.
 6. Se llama al modelo con Spring AI.
-7. Se guarda la respuesta del asistente.
-8. Cada 4 intercambios se actualiza `memory_summary`.
+7. El advisor guarda la respuesta del asistente como vector.
+8. PostgreSQL guarda la respuesta completa para mostrar el historial.
 
-Qdrant esta aislado con manejo de errores: si no responde, el chat sigue funcionando con memoria de PostgreSQL.
+La búsqueda documental sigue siendo opcional. Qdrant sí es necesario para la memoria conversacional: si no responde, el advisor no puede recuperar ni guardar recuerdos.
+
+Colecciones Qdrant:
+
+- `spring-ai`: fragmentos de documentos para RAG.
+- `chat-memory`: mensajes de usuario y asistente usados como memoria semántica.
 
 ## Ejecutar
 

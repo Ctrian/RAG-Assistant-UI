@@ -188,7 +188,6 @@ function App() {
   }
 
   return (
-    <AssistantRuntimeBridge>
       <main className="app-shell">
         <aside className="sidebar">
           <div className="sidebar-header">
@@ -230,7 +229,7 @@ function App() {
                   Renombrar
                 </button>
                 <button type="button" onClick={() => void handleArchive(selectedChat.id)}>
-                  Archivar
+                  Eliminar
                 </button>
               </div>
             )}
@@ -272,7 +271,6 @@ function App() {
           </form>
         </section>
       </main>
-    </AssistantRuntimeBridge>
   )
 }
 

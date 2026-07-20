@@ -3,7 +3,10 @@ server:
 
 app:
   key: ${GROQ_API_KEY:}
-  aimodel: qwen/qwen3-32b
+  aimodel: ${GROQ_MODEL:openai/gpt-oss-120b}
+  chat-memory:
+    collection-name: chat-memory
+    top-k: 10
 
 spring:
   docker:

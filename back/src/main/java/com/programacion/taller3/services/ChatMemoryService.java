@@ -7,43 +7,47 @@ import com.programacion.taller3.repositories.ChatMessageRepository;
 import com.programacion.taller3.repositories.ChatRepository;
 import com.programacion.taller3.rest.dto.ChatMessageResponse;
 import com.programacion.taller3.rest.dto.ChatResponse;
+import org.springframework.ai.chat.client.advisor.vectorstore.VectorStoreChatMemoryAdvisor;
+import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
-import org.springframework.data.domain.PageRequest;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import reactor.core.publisher.Flux;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Comparator;
 import java.util.List;
 
 @Service
 public class ChatMemoryService {
 
-    private static final int RECENT_MESSAGES_LIMIT = 6;
-    private static final int EXCHANGES_BEFORE_SUMMARY = 4;
-
     private final ChatRepository chatRepository;
     private final ChatMessageRepository messageRepository;
     private final ChatClient chatClient;
-    private final VectorStore vectorStore;
+    private final VectorStore documentVectorStore;
 
     public ChatMemoryService(
             ChatRepository chatRepository,
             ChatMessageRepository messageRepository,
             ChatClient.Builder builder,
-            VectorStore vectorStore
+            @Qualifier("documentVectorStore") VectorStore documentVectorStore,
+            @Qualifier("chatMemoryVectorStore") VectorStore chatMemoryVectorStore,
+            @Value("${app.chat-memory.top-k:10}") int chatMemoryTopK
     ) {
         this.chatRepository = chatRepository;
         this.messageRepository = messageRepository;
-        this.chatClient = builder.build();
-        this.vectorStore = vectorStore;
+        this.chatClient = builder
+                .defaultAdvisors(VectorStoreChatMemoryAdvisor.builder(chatMemoryVectorStore)
+                        .defaultTopK(chatMemoryTopK)
+                        .build())
+                .build();
+        this.documentVectorStore = documentVectorStore;
     }
 
     @Transactional
@@ -104,23 +108,21 @@ public class ChatMemoryService {
         saveMessage(chat, ChatRole.USER, message.trim());
         chatRepository.save(chat);
 
-        var recentMessages = new ArrayList<>(messageRepository.findByChatIdOrderByCreatedAtDescIdDesc(
-                chatId,
-                PageRequest.of(0, RECENT_MESSAGES_LIMIT)
-        ));
-        recentMessages.sort(Comparator.comparing(ChatMessage::getCreatedAt).thenComparing(ChatMessage::getId));
-
-        return new ConversationContext(chat.getId(), chat.getMemorySummary(), recentMessages, message.trim());
+        return new ConversationContext(chat.getId(), message.trim());
     }
 
     public Flux<ServerSentEvent<String>> streamAssistantResponse(Long chatId, String message) {
         var context = prepareUserMessage(chatId, message);
         var responseBuffer = new StringBuilder();
-        var systemMessage = buildSystemMessage(context.memorySummary(), context.userMessage());
+        var systemMessage = buildSystemMessage(context.userMessage());
 
         var tokens = chatClient.prompt()
                 .system(systemMessage)
-                .user(buildUserMessage(context.recentMessages()))
+                .user(context.userMessage())
+                .advisors(advisor -> advisor.param(
+                        ChatMemory.CONVERSATION_ID,
+                        context.chatId().toString()
+                ))
                 .stream()
                 .content()
                 .doOnNext(responseBuffer::append)
@@ -135,7 +137,7 @@ public class ChatMemoryService {
                 .build());
 
         return tokens
-                .doOnComplete(() -> saveAssistantMessageAndUpdateSummary(context.chatId(), responseBuffer.toString()))
+                .doOnComplete(() -> saveAssistantMessage(context.chatId(), responseBuffer.toString()))
                 .concatWith(done)
                 .onErrorResume(error -> Flux.just(ServerSentEvent.<String>builder()
                         .event("error")
@@ -144,20 +146,13 @@ public class ChatMemoryService {
     }
 
     @Transactional
-    public void saveAssistantMessageAndUpdateSummary(Long chatId, String content) {
+    public void saveAssistantMessage(Long chatId, String content) {
         if (content == null || content.isBlank()) {
             return;
         }
 
         var chat = findActiveChat(chatId);
         saveMessage(chat, ChatRole.ASSISTANT, content);
-        chat.setExchangesSinceSummary(chat.getExchangesSinceSummary() + 1);
-
-        if (chat.getExchangesSinceSummary() >= EXCHANGES_BEFORE_SUMMARY) {
-            chat.setMemorySummary(generateUpdatedSummary(chat));
-            chat.setExchangesSinceSummary(0);
-        }
-
         chatRepository.save(chat);
     }
 
@@ -174,34 +169,19 @@ public class ChatMemoryService {
         messageRepository.save(chatMessage);
     }
 
-    private String buildSystemMessage(String memorySummary, String userMessage) {
+    private String buildSystemMessage(String userMessage) {
         var documents = searchDocuments(userMessage);
         return """
-                Eres un asistente conversacional. Responde con claridad y usa solo la memoria de este chat.
-
-                Memoria resumida del chat:
-                %s
+                Eres un asistente conversacional. Responde con claridad.
+                La memoria de largo plazo de este chat se proporciona por separado.
 
                 Contexto documental opcional:
                 %s
 
                 No inventes datos que no esten en la conversacion o en el contexto documental.
                 """.formatted(
-                memorySummary == null || memorySummary.isBlank() ? "Sin memoria previa." : memorySummary,
                 documents.isBlank() ? "Sin contexto documental disponible." : documents
         );
-    }
-
-    private String buildUserMessage(List<ChatMessage> recentMessages) {
-        var builder = new StringBuilder("Mensajes recientes del chat:\n");
-        for (var message : recentMessages) {
-            builder.append(message.getRole().name())
-                    .append(": ")
-                    .append(message.getContent())
-                    .append("\n");
-        }
-        builder.append("\nResponde al ultimo mensaje del usuario.");
-        return builder.toString();
     }
 
     private String searchDocuments(String query) {
@@ -211,7 +191,7 @@ public class ChatMemoryService {
                     .topK(3)
                     .build();
 
-            var documents = vectorStore.similaritySearch(request);
+            var documents = documentVectorStore.similaritySearch(request);
             if (documents == null) {
                 return "";
             }
@@ -225,35 +205,6 @@ public class ChatMemoryService {
         }
     }
 
-    private String generateUpdatedSummary(Chat chat) {
-        var recentMessages = messageRepository.findByChatIdOrderByCreatedAtDescIdDesc(
-                chat.getId(),
-                PageRequest.of(0, 20)
-        );
-        recentMessages.sort(Comparator.comparing(ChatMessage::getCreatedAt).thenComparing(ChatMessage::getId));
-
-        var transcript = buildUserMessage(recentMessages);
-        try {
-            return chatClient.prompt()
-                    .system("""
-                            Actualiza la memoria resumida de este chat.
-                            Conserva solo datos importantes: objetivos, decisiones, preferencias, restricciones y hechos utiles.
-                            No copies toda la conversacion. Maximo 180 palabras.
-                            """)
-                    .user("""
-                            Memoria anterior:
-                            %s
-
-                            Conversacion reciente:
-                            %s
-                            """.formatted(chat.getMemorySummary(), transcript))
-                    .call()
-                    .content();
-        } catch (Exception ignored) {
-            return chat.getMemorySummary();
-        }
-    }
-
     private String buildTitle(String message) {
         var compact = message.replaceAll("\\s+", " ").trim();
         if (compact.length() <= 50) {
@@ -264,8 +215,6 @@ public class ChatMemoryService {
 
     public record ConversationContext(
             Long chatId,
-            String memorySummary,
-            List<ChatMessage> recentMessages,
             String userMessage
     ) {
     }
