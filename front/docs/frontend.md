@@ -18,13 +18,16 @@ Las dependencias principales son:
 
 - `react` y `react-dom` para la UI.
 - `vite` para desarrollo y build.
-- `@assistant-ui/react` como base de integracion de runtime de assistant-ui.
+- `@assistant-ui/react` para el runtime externo y las primitivas accesibles de chat.
 
 El proyecto usa `pnpm`.
 
 ## Estructura
 
-- `src/App.tsx`: pantalla principal, estado de chats, seleccion, mensajes y envio.
+- `src/App.tsx`: estado de chats, seleccion, persistencia y coordinacion con la API.
+- `src/assistant-ui/AssistantChatRuntime.tsx`: adaptacion del estado existente a `ExternalStoreRuntime`.
+- `src/assistant-ui/ChatThread.tsx`: mensajes y composer construidos con primitivas headless.
+- `src/assistant-ui/ChatSidebar.tsx`: historial conectado al adaptador externo de threads.
 - `src/api.ts`: cliente HTTP para comunicarse con el backend.
 - `src/types.ts`: tipos compartidos del frontend.
 - `src/App.css`: layout de chat.
@@ -66,9 +69,13 @@ Los tokens llegan en Base64 para evitar problemas con saltos de linea o caracter
 
 ## Uso De `assistant-ui`
 
-La app instala `@assistant-ui/react` y envuelve la pantalla con `AssistantRuntimeProvider` usando `useLocalRuntime`. La UI visual se mantiene controlada por React para adaptarse al contrato propio del backend Spring.
+La pantalla se envuelve con `AssistantRuntimeProvider` y usa `useExternalStoreRuntime`. Este runtime es adecuado porque React y el backend Spring siguen siendo los propietarios del estado, el historial y la persistencia.
 
-Si se quiere avanzar a una integracion mas profunda, el siguiente paso es reemplazar el estado manual por `useRemoteThreadListRuntime` y `ThreadHistoryAdapter`, manteniendo los mismos endpoints.
+Los mensajes `USER` y `ASSISTANT` del backend se convierten a `ThreadMessageLike`. `ThreadPrimitive`, `MessagePrimitive` y `ComposerPrimitive` aportan el render, el envio por teclado, el estado deshabilitado y el autoscroll. Son primitivas headless: las clases y el aspecto continúan definidos en `src/App.css`.
+
+El sidebar utiliza `ExternalStoreThreadListAdapter` y las primitivas de lista. El `selectedChatId` de React es la unica fuente del chat activo y se mantiene sincronizado con el runtime. Crear, seleccionar, renombrar y archivar siguen llamando a los endpoints Spring existentes.
+
+El streaming permanece en el store externo: se insertan mensajes optimistas, cada token SSE actualiza el mismo mensaje del asistente y al terminar se vuelve a consultar PostgreSQL para reconciliar IDs y contenido persistido. Si el stream falla, tambien se intenta reconciliar el historial para no dejar mensajes temporales vacios.
 
 ## Ejecutar
 

@@ -1,10 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
-import {
-  AssistantRuntimeProvider,
-  useLocalRuntime,
-  type ChatModelAdapter,
-} from '@assistant-ui/react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import {
   archiveChat,
@@ -14,35 +8,24 @@ import {
   renameChat,
   streamMessage,
 } from './api'
+import { AssistantChatRuntime } from './assistant-ui/AssistantChatRuntime'
+import { ChatSidebar } from './assistant-ui/ChatSidebar'
+import { ChatThread } from './assistant-ui/ChatThread'
 import type { Chat, ChatMessage } from './types'
 
-const assistantUiAdapter: ChatModelAdapter = {
-  async run() {
-    return {
-      content: [
-        {
-          type: 'text',
-          text: '',
-        },
-      ],
-    }
-  },
-}
-
-function AssistantRuntimeBridge({ children }: { children: ReactNode }) {
-  const runtime = useLocalRuntime(assistantUiAdapter)
-  return <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>
+function getErrorMessage(error: unknown, fallback: string) {
+  return error instanceof Error ? error.message : fallback
 }
 
 function App() {
   const [chats, setChats] = useState<Chat[]>([])
   const [selectedChatId, setSelectedChatId] = useState<number | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
   const [isLoading, setIsLoading] = useState(true)
+  const [isChatLoading, setIsChatLoading] = useState(false)
   const [isStreaming, setIsStreaming] = useState(false)
-  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const chatLoadSequence = useRef(0)
 
   const selectedChat = useMemo(
     () => chats.find((chat) => chat.id === selectedChatId) ?? null,
@@ -50,172 +33,247 @@ function App() {
   )
 
   useEffect(() => {
+    const sequence = ++chatLoadSequence.current
+
     async function loadInitialChats() {
       setIsLoading(true)
       setError('')
       try {
         const data = await listChats()
+        if (sequence !== chatLoadSequence.current) return
+
         setChats(data)
         if (data.length > 0) {
-          setSelectedChatId(data[0].id)
-          setMessages(await listMessages(data[0].id))
+          const firstChatId = data[0].id
+          setSelectedChatId(firstChatId)
+          const initialMessages = await listMessages(firstChatId)
+          if (sequence === chatLoadSequence.current) {
+            setMessages(initialMessages)
+          }
         }
       } catch (currentError) {
-        setError(
-          currentError instanceof Error ? currentError.message : 'No se pudo cargar el historial',
-        )
+        if (sequence === chatLoadSequence.current) {
+          setError(getErrorMessage(currentError, 'No se pudo cargar el historial'))
+        }
       } finally {
-        setIsLoading(false)
+        if (sequence === chatLoadSequence.current) {
+          setIsLoading(false)
+        }
       }
     }
 
     void loadInitialChats()
+
+    return () => {
+      if (sequence === chatLoadSequence.current) {
+        chatLoadSequence.current += 1
+      }
+    }
   }, [])
 
-  useEffect(() => {
-    scrollRef.current?.scrollTo({
-      top: scrollRef.current.scrollHeight,
-      behavior: 'smooth',
-    })
-  }, [messages])
+  const selectChat = useCallback(
+    async (chatId: number) => {
+      if (isStreaming || chatId === selectedChatId) return
 
-  async function selectChat(chatId: number) {
-    if (isStreaming || chatId === selectedChatId) return
-    setSelectedChatId(chatId)
-    setError('')
-    try {
-      setMessages(await listMessages(chatId))
-    } catch (currentError) {
-      setError(currentError instanceof Error ? currentError.message : 'No se pudo abrir el chat')
-    }
-  }
+      const sequence = ++chatLoadSequence.current
+      setSelectedChatId(chatId)
+      setMessages([])
+      setIsChatLoading(true)
+      setError('')
 
-  async function handleNewChat() {
+      try {
+        const nextMessages = await listMessages(chatId)
+        if (sequence === chatLoadSequence.current) {
+          setMessages(nextMessages)
+        }
+      } catch (currentError) {
+        if (sequence === chatLoadSequence.current) {
+          setError(getErrorMessage(currentError, 'No se pudo abrir el chat'))
+        }
+      } finally {
+        if (sequence === chatLoadSequence.current) {
+          setIsChatLoading(false)
+        }
+      }
+    },
+    [isStreaming, selectedChatId],
+  )
+
+  const handleNewChat = useCallback(async () => {
     if (isStreaming) return
+
     setError('')
     try {
       const chat = await createChat()
+      chatLoadSequence.current += 1
       setChats((current) => [chat, ...current])
       setSelectedChatId(chat.id)
       setMessages([])
+      setIsChatLoading(false)
     } catch (currentError) {
-      setError(currentError instanceof Error ? currentError.message : 'No se pudo crear el chat')
+      setError(getErrorMessage(currentError, 'No se pudo crear el chat'))
     }
-  }
+  }, [isStreaming])
 
-  async function handleRename(chat: Chat) {
-    const title = window.prompt('Nuevo nombre del chat', chat.title)
-    if (!title || title.trim() === chat.title) return
+  const persistChatTitle = useCallback(async (chatId: number, title: string) => {
+    const updated = await renameChat(chatId, title.trim())
+    setChats((current) => current.map((item) => (item.id === updated.id ? updated : item)))
+  }, [])
 
-    try {
-      const updated = await renameChat(chat.id, title.trim())
-      setChats((current) => current.map((item) => (item.id === updated.id ? updated : item)))
-    } catch (currentError) {
-      setError(currentError instanceof Error ? currentError.message : 'No se pudo renombrar el chat')
-    }
-  }
+  const handleRename = useCallback(
+    async (chat: Chat) => {
+      const title = window.prompt('Nuevo nombre del chat', chat.title)
+      if (!title || title.trim() === chat.title) return
 
-  async function handleArchive(chatId: number) {
-    if (isStreaming) return
-
-    try {
-      await archiveChat(chatId)
-      const nextChats = chats.filter((chat) => chat.id !== chatId)
-      setChats(nextChats)
-      if (selectedChatId === chatId) {
-        const nextChat = nextChats[0]
-        setSelectedChatId(nextChat?.id ?? null)
-        setMessages(nextChat ? await listMessages(nextChat.id) : [])
+      try {
+        await persistChatTitle(chat.id, title)
+      } catch (currentError) {
+        setError(getErrorMessage(currentError, 'No se pudo renombrar el chat'))
       }
-    } catch (currentError) {
-      setError(currentError instanceof Error ? currentError.message : 'No se pudo archivar el chat')
-    }
-  }
+    },
+    [persistChatTitle],
+  )
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const content = draft.trim()
-    if (!content || isStreaming) return
+  const handleArchive = useCallback(
+    async (chatId: number) => {
+      if (isStreaming) return
 
-    setDraft('')
-    setError('')
-    setIsStreaming(true)
+      try {
+        await archiveChat(chatId)
+        const nextChats = chats.filter((chat) => chat.id !== chatId)
+        setChats(nextChats)
 
-    try {
+        if (selectedChatId === chatId) {
+          const sequence = ++chatLoadSequence.current
+          const nextChat = nextChats[0]
+          setSelectedChatId(nextChat?.id ?? null)
+          setMessages([])
+
+          if (nextChat) {
+            setIsChatLoading(true)
+            try {
+              const nextMessages = await listMessages(nextChat.id)
+              if (sequence === chatLoadSequence.current) {
+                setMessages(nextMessages)
+              }
+            } finally {
+              if (sequence === chatLoadSequence.current) {
+                setIsChatLoading(false)
+              }
+            }
+          }
+        }
+      } catch (currentError) {
+        setError(getErrorMessage(currentError, 'No se pudo archivar el chat'))
+      }
+    },
+    [chats, isStreaming, selectedChatId],
+  )
+
+  const handleNewMessage = useCallback(
+    async (content: string) => {
+      if (!content || isStreaming) return
+
+      setError('')
+      setIsStreaming(true)
+
       let chatId = selectedChatId
-      if (!chatId) {
-        const chat = await createChat()
-        setChats((current) => [chat, ...current])
-        setSelectedChatId(chat.id)
-        chatId = chat.id
-      }
+      const optimisticUserId = -Date.now()
+      const optimisticAssistantId = optimisticUserId - 1
 
-      const now = new Date().toISOString()
-      const optimisticUser: ChatMessage = {
-        id: Date.now(),
-        chatId,
-        role: 'USER',
-        content,
-        createdAt: now,
-      }
-      const optimisticAssistant: ChatMessage = {
-        id: Date.now() + 1,
-        chatId,
-        role: 'ASSISTANT',
-        content: '',
-        createdAt: now,
-      }
+      try {
+        if (!chatId) {
+          const chat = await createChat()
+          chatLoadSequence.current += 1
+          setChats((current) => [chat, ...current])
+          setSelectedChatId(chat.id)
+          setMessages([])
+          chatId = chat.id
+        }
 
-      setMessages((current) => [...current, optimisticUser, optimisticAssistant])
+        const now = new Date().toISOString()
+        const optimisticUser: ChatMessage = {
+          id: optimisticUserId,
+          chatId,
+          role: 'USER',
+          content,
+          createdAt: now,
+        }
+        const optimisticAssistant: ChatMessage = {
+          id: optimisticAssistantId,
+          chatId,
+          role: 'ASSISTANT',
+          content: '',
+          createdAt: now,
+        }
 
-      await streamMessage(chatId, content, (token) => {
+        setMessages((current) => [...current, optimisticUser, optimisticAssistant])
+
+        await streamMessage(chatId, content, (token) => {
+          setMessages((current) =>
+            current.map((message) =>
+              message.id === optimisticAssistantId
+                ? { ...message, content: message.content + token }
+                : message,
+            ),
+          )
+        })
+
+        const [persistedMessages, refreshedChats] = await Promise.all([
+          listMessages(chatId),
+          listChats(),
+        ])
+        setMessages(persistedMessages)
+        setChats(refreshedChats)
+      } catch (currentError) {
+        setError(getErrorMessage(currentError, 'No se pudo enviar el mensaje'))
         setMessages((current) =>
-          current.map((message) =>
-            message.id === optimisticAssistant.id
-              ? { ...message, content: message.content + token }
-              : message,
+          current.filter(
+            (message) =>
+              message.id !== optimisticUserId && message.id !== optimisticAssistantId,
           ),
         )
-      })
 
-      setMessages(await listMessages(chatId))
-      setChats(await listChats())
-    } catch (currentError) {
-      setError(currentError instanceof Error ? currentError.message : 'No se pudo enviar el mensaje')
-    } finally {
-      setIsStreaming(false)
-    }
-  }
+        if (chatId) {
+          try {
+            const [persistedMessages, refreshedChats] = await Promise.all([
+              listMessages(chatId),
+              listChats(),
+            ])
+            setMessages(persistedMessages)
+            setChats(refreshedChats)
+          } catch {
+            // Keep the original streaming error visible when reconciliation also fails.
+          }
+        }
+      } finally {
+        setIsStreaming(false)
+      }
+    },
+    [isStreaming, selectedChatId],
+  )
 
   return (
+    <AssistantChatRuntime
+      chats={chats}
+      selectedChatId={selectedChatId}
+      messages={messages}
+      isInitialLoading={isLoading}
+      isChatLoading={isChatLoading}
+      isStreaming={isStreaming}
+      onNewMessage={handleNewMessage}
+      onNewChat={handleNewChat}
+      onSelectChat={selectChat}
+      onRenameChat={persistChatTitle}
+      onArchiveChat={handleArchive}
+    >
       <main className="app-shell">
-        <aside className="sidebar">
-          <div className="sidebar-header">
-            <div>
-              <p className="eyebrow">Memoria por chat</p>
-              <h1>Chats</h1>
-            </div>
-            <button type="button" className="new-chat" onClick={handleNewChat}>
-              Nuevo chat
-            </button>
-          </div>
-
-          <div className="chat-list" aria-label="Historial de chats">
-            {isLoading && <p className="muted">Cargando historial...</p>}
-            {!isLoading && chats.length === 0 && <p className="muted">Aun no hay chats.</p>}
-            {chats.map((chat) => (
-              <button
-                type="button"
-                className={chat.id === selectedChatId ? 'chat-item active' : 'chat-item'}
-                key={chat.id}
-                onClick={() => void selectChat(chat.id)}
-              >
-                <span>{chat.title}</span>
-                <small>#{chat.id}</small>
-              </button>
-            ))}
-          </div>
-        </aside>
+        <ChatSidebar
+          selectedChatId={selectedChatId}
+          chatCount={chats.length}
+          isLoading={isLoading}
+          isStreaming={isStreaming}
+        />
 
         <section className="chat-panel">
           <header className="chat-header">
@@ -237,40 +295,10 @@ function App() {
 
           {error && <div className="error-banner">{error}</div>}
 
-          <div className="messages" ref={scrollRef}>
-            {messages.length === 0 ? (
-              <div className="empty-state">
-                <h3>Empieza una conversacion</h3>
-                <p>El backend guardara el chat por ID y mantendra una memoria resumida propia.</p>
-              </div>
-            ) : (
-              messages.map((message) => (
-                <article
-                  className={message.role === 'USER' ? 'message user' : 'message assistant'}
-                  key={`${message.id}-${message.role}`}
-                >
-                  <span>{message.role === 'USER' ? 'Tu' : 'Asistente'}</span>
-                  <p>{message.content || '...'}</p>
-                </article>
-              ))
-            )}
-          </div>
-
-          <form className="composer" onSubmit={(event) => void handleSubmit(event)}>
-            <textarea
-              aria-label="Mensaje"
-              placeholder="Escribe en el chat actual..."
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              disabled={isStreaming}
-              rows={2}
-            />
-            <button type="submit" disabled={!draft.trim() || isStreaming}>
-              {isStreaming ? 'Enviando' : 'Enviar'}
-            </button>
-          </form>
+          <ChatThread isStreaming={isStreaming} />
         </section>
       </main>
+    </AssistantChatRuntime>
   )
 }
 
